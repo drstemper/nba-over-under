@@ -119,6 +119,9 @@
   .chip.live { background:var(--soft-mid); }
   .chip.cup { display:inline-flex; align-items:center; gap:5px; }
   .chip.cup img { width:16px; height:16px; object-fit:contain; }
+  .chip.cup.out { background:var(--track); color:var(--muted); border-color:var(--muted); }   /* out: switched off, not red */
+  .chip.cup.out img { filter:grayscale(1); opacity:.85; }
+  .chip.cup.out .ab { text-decoration:line-through; }
   .chevron { font-size:11px; color:var(--muted); margin-left:6px; }
 
   .expand-row > td { padding:0; border-bottom:3px solid var(--ink); }
@@ -346,6 +349,7 @@
         </ul>
         <h3>During the season</h3>
         <p>The standings show two numbers. <b>Locked in</b> counts picks that can no longer change &mdash; an Over is locked in once the team passes the line, an Under once the team can&rsquo;t reach it. <b>On pace</b> adds the open picks that are currently tracking to win &mdash; that is, where the team&rsquo;s projected win total (ESPN&rsquo;s BPI projection, which weighs the record so far, team strength and the remaining schedule) is on the picked side of the line. When the projection is too close to the line to call, the pick is a <b>toss-up</b> and counts half a point; how close is &ldquo;too close&rdquo; shrinks as the season goes on (about two wins in week one, under one win in the last ten games). Projections move with injuries and results, so on-pace picks can flip; only <b>Locked in</b> is final.</p>
+        <p>The Locks and the Cup pick in the standings use the same colours as the pick tags. A Cup pick turns gray with a struck-through name once that team is out &mdash; it lost a knockout game or didn&rsquo;t make the knockout round &mdash; and goes green if it wins the Cup (the final is also what decides the 3 points).</p>
         <h3>Reading the win bars</h3>
         <ul>
           <li>Each bar fills to the team&rsquo;s current wins, out of 82. The dark tick is the win line, and the numbers underneath count wins in tens. The faint striped stretch ahead of the solid fill is where ESPN projects the team to finish; once a team&rsquo;s line is settled, the stripes go away.</li>
@@ -382,7 +386,10 @@ const SEASON = {
   deadline: '2026-10-20T19:00:00-04:00',
   // Winner of the in-season tournament, as an ESPN abbreviation (e.g. 'OKC').
   // Set it after the Cup final in December; leave null until then.
-  cupWinner: null
+  cupWinner: null,
+  // The moment group play is over (just after the last group game). A Cup pick with no
+  // knockout game after this has failed to advance, so it shows as eliminated. Update it each year.
+  cupGroupEnd: '2026-11-28T06:00:00-05:00'
 };
 
 const GAMES = 82;
@@ -613,7 +620,7 @@ function calcEntry(e, ctx){
     return { ab, pick, isLock, st };
   });
   const cup = ctx.cup && e.cup === ctx.cup ? 3 : 0;
-  const cupOpen = !ctx.cup && e.cup ? 3 : 0;            // Cup not decided yet: still up for grabs
+  const cupOpen = !ctx.cup && e.cup && !(ctx.cupOut || {})[e.cup] ? 3 : 0;            // Cup not decided yet: still up for grabs
   return { locked: locked + cup, pace: pace + cup, ceiling: locked + cup + upside + cupOpen,
            correct, lockHits, wrong, ahead, behind, toss, idle, cup, rows };
 }
@@ -701,11 +708,14 @@ function renderStandings(ctx, title){
   list.forEach(x => {
     const lockChips = x.e.locks.map(ab => {
       const r = x.rows.find(q => q.ab === ab);
-      const cls = !r ? '' : {win:'win', loss:'loss', ahead:'live', behind:'live'}[r.st] || '';
+      const cls = !r ? '' : {win:'right', loss:'wrong', ahead:'ahead', behind:'behind'}[r.st] || '';   // toss-up stays plain
       return '<span class="chip ' + cls + '">' + LOCK_ICON + esc(ab) + ' ' + (r && r.pick ? cap(r.pick) : '') + '</span>';
     }).join('');
+    const cupName = TEAM_NAME[x.e.cup] || x.e.cup;
+    const cupWhy = !x.e.cup ? '' : ctx.cup ? (x.e.cup === ctx.cup ? '' : 'the Cup went to ' + (TEAM_NAME[ctx.cup] || ctx.cup)) : (ctx.cupOut || {})[x.e.cup] || '';
+    const cupCls = !x.e.cup ? '' : ctx.cup && x.e.cup === ctx.cup ? 'right' : cupWhy ? 'out' : '';
     const cupChip = x.e.cup
-      ? '<span class="chip cup ' + (ctx.cup ? (x.e.cup === ctx.cup ? 'win' : 'loss') : '') + '" title="' + esc(TEAM_NAME[x.e.cup] || x.e.cup) + '">' + logoImg(x.e.cup) + esc(x.e.cup) + '</span>'
+      ? '<span class="chip cup ' + cupCls + '" title="' + esc(cupName + (cupCls === 'right' ? ' — won the Cup' : cupWhy ? ' — eliminated: ' + cupWhy : ' — still alive')) + '">' + logoImg(x.e.cup) + '<span class="ab">' + esc(x.e.cup) + '</span></span>'
       : '<span class="dim">—</span>';
     const open = expanded === x.e.name;
     html += '<tr class="entry-row" data-name="' + esc(x.e.name) + '">'
@@ -882,9 +892,65 @@ function renderTeams(ctx, revealed){
 }
 
 /* ============================================================
+   NBA CUP
+   ESPN's team schedules tag every Cup game ("NBA Cup - Group Play", "NBA Cup -
+   Quarterfinals", ...). For each team someone picked: losing a knockout game
+   eliminates it; once group play is over (SEASON.cupGroupEnd), having no knockout
+   game at all means it never advanced; winning the final means it won the Cup.
+   Only picked teams are fetched, and settled answers are remembered.
+   ============================================================ */
+const cupMemo = {};   // ESPN abbreviation -> { ko, lost, won } from that team's schedule
+
+function parseCupSchedule(text){
+  try {
+    const d = JSON.parse(text), me = d.team && d.team.abbreviation;
+    if (!me) return null;
+    let ko = false, lost = null, won = false;
+    (d.events || []).forEach(ev => {
+      const comp = (ev.competitions || [])[0];
+      if (!comp) return;
+      const head = (comp.notes || []).map(n => n.headline || '').find(h => /^NBA Cup/i.test(h)) || '';
+      if (!head || /group play/i.test(head)) return;
+      ko = true;                                                   // this team has a knockout game
+      if (!(comp.status && comp.status.type && comp.status.type.completed)) return;
+      const mine = (comp.competitors || []).find(c => c.team && c.team.abbreviation === me);
+      if (!mine || mine.winner == null) return;
+      const round = head.replace(/^NBA Cup\s*-\s*/i, '').split(/\s+-\s+/)[0].trim();
+      const isFinal = /championship|\bfinal\b/i.test(round.replace(/semi-?finals?|quarter-?finals?/ig, ''));
+      if (mine.winner){ if (isFinal) won = true; }
+      else lost = round;
+    });
+    return { ko, lost, won };
+  } catch(e){ return null; }
+}
+
+async function loadCup(ctx){
+  const groupOver = !!SEASON.cupGroupEnd && Date.now() > Date.parse(SEASON.cupGroupEnd);
+  const picked = [...new Set(ctx.entries.map(e => e.cup).filter(Boolean))];
+  if (!SEASON.cupWinner){
+    const unsettled = ab => { const m = cupMemo[ab]; return !(m && (m.lost || m.won || (!m.ko && groupOver))); };
+    await Promise.all(picked.filter(unsettled).map(async ab => {
+      const text = await fetchText('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/' + ab.toLowerCase() + '/schedule?season=' + SEASON.espnYear + '&seasontype=2');
+      const info = text && parseCupSchedule(text);
+      if (info) cupMemo[ab] = info;
+    }));
+  }
+  ctx.cupOut = {};
+  let champ = null;
+  picked.forEach(ab => {
+    const m = cupMemo[ab];
+    if (!m) return;
+    if (m.won) champ = ab;
+    else if (m.lost) ctx.cupOut[ab] = 'lost in the ' + m.lost;
+    else if (!m.ko && groupOver) ctx.cupOut[ab] = 'didn’t advance from group play';
+  });
+  ctx.cup = SEASON.cupWinner || champ;                           // set by hand, or read off the final
+}
+
+/* ============================================================
    SEASON
    ============================================================ */
-const seasonCtx = { cup: SEASON.cupWinner, entries: [], teams: [], lines: {}, res: {}, bpi: null };
+const seasonCtx = { cup: SEASON.cupWinner, cupOut: {}, entries: [], teams: [], lines: {}, res: {}, bpi: null };
 
 function picksRevealed(){
   return !!SEASON.deadline && Date.now() >= Date.parse(SEASON.deadline);
@@ -946,6 +1012,8 @@ async function loadSeason(){
   if (!standingsOk) msg += '<div class="note bad">Couldn&rsquo;t load live team records from ESPN, so wins and pick status are unavailable. Try Refresh.</div>';
   if (!SEASON.deadline) msg += '<div class="note">No deadline is set, so picks are staying hidden. Set <code>SEASON.deadline</code> in this file to reveal them.</div>';
   note.innerHTML = msg;
+
+  if (revealed) await loadCup(seasonCtx);
 
   if (!revealed){
     const names = parsed.entries.map(e => e.name).sort((a, b) => a.localeCompare(b));
