@@ -386,7 +386,7 @@ const SEASON = {
   deadline: '2026-10-20T19:00:00-04:00',
   // Winner of the in-season tournament, as an ESPN abbreviation (e.g. 'OKC').
   // Set it after the Cup final in December; leave null until then.
-  cupWinner: null,
+  cupWinner: 'BOS',
   // The moment group play is over (just after the last group game). A Cup pick with no
   // knockout game after this has failed to advance, so it shows as eliminated. Update it each year.
   cupGroupEnd: '2026-11-28T06:00:00-05:00'
@@ -712,10 +712,10 @@ function renderStandings(ctx, title){
       return '<span class="chip ' + cls + '">' + LOCK_ICON + esc(ab) + ' ' + (r && r.pick ? cap(r.pick) : '') + '</span>';
     }).join('');
     const cupName = TEAM_NAME[x.e.cup] || x.e.cup;
-    const cupWhy = !x.e.cup ? '' : ctx.cup ? (x.e.cup === ctx.cup ? '' : 'the Cup went to ' + (TEAM_NAME[ctx.cup] || ctx.cup)) : (ctx.cupOut || {})[x.e.cup] || '';
+    const cupWhy = !x.e.cup ? '' : ctx.cup ? (x.e.cup === ctx.cup ? '' : 'the ' + (TEAM_NAME[ctx.cup] || ctx.cup) + ' won the NBA Cup') : (ctx.cupOut || {})[x.e.cup] || '';
     const cupCls = !x.e.cup ? '' : ctx.cup && x.e.cup === ctx.cup ? 'right' : cupWhy ? 'out' : '';
     const cupChip = x.e.cup
-      ? '<span class="chip cup ' + cupCls + '" title="' + esc(cupName + (cupCls === 'right' ? ' — won the Cup' : cupWhy ? ' — eliminated: ' + cupWhy : ' — still alive')) + '">' + logoImg(x.e.cup) + '<span class="ab">' + esc(x.e.cup) + '</span></span>'
+      ? '<span class="chip cup ' + cupCls + '" title="' + esc(cupName + (cupCls === 'right' ? ' — won the NBA Cup' : cupWhy ? ' — eliminated: ' + cupWhy : ' — still alive')) + '">' + logoImg(x.e.cup) + '<span class="ab">' + esc(x.e.cup) + '</span></span>'
       : '<span class="dim">—</span>';
     const open = expanded === x.e.name;
     html += '<tr class="entry-row" data-name="' + esc(x.e.name) + '">'
