@@ -1003,8 +1003,14 @@ async function loadSeason(){
   const gp = Object.values(seasonCtx.res).reduce((s, r) => s + r.w + r.l, 0);
   const revealed = picksRevealed();
   dot.className = 'status-dot' + (gp ? '' : ' pre');
+  // Every game is counted once in each team's record, hence the halves. A full season is
+  // (teams x 82) / 2 = 1,230 games; the Cup final is outside the 82, so it isn't in either number.
+  const played = Math.round(gp / 2), total = Math.round(Object.keys(seasonCtx.res).length * GAMES / 2);
+  const progress = !total ? played + ' games played'
+                 : played >= total ? 'Regular season complete · ' + total.toLocaleString() + ' games'
+                 : 'Season in progress · ' + played.toLocaleString() + ' of ' + total.toLocaleString() + ' games (' + Math.max(1, Math.round(played / total * 100)) + '%)';
   txt.textContent = !revealed ? 'Entries open · picks hidden until the deadline'
-                  : gp ? 'Season in progress · ' + Math.round(gp / 2) + ' games played'
+                  : gp ? progress
                   : 'Picks are in · season hasn’t tipped off';
   $('s-refresh').textContent = 'Updated ' + new Date().toLocaleTimeString();
 
